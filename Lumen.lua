@@ -181,7 +181,7 @@ local function applyImage(label, src, thumb)
 			kind, uid = low, Players.LocalPlayer and Players.LocalPlayer.UserId
 		end
 		if not kind and low:find("roblox%.com") and (low:find("headshot") or low:find("avatar") or low:find("thumbnail")) then
-			uid = low:match("userids?=(%d+)") or low:match("/users/(%d+)")
+			uid = low:match("userids?=(%d+)") or low:match("/users/(%d+)") or (Players.LocalPlayer and Players.LocalPlayer.UserId)
 			kind = low:find("headshot") and "headshot" or (low:find("bust") and "bust" or "avatar")
 		end
 		local types = { headshot = "AvatarHeadShot", avatar = "Avatar", bust = "AvatarBust" }
@@ -278,7 +278,6 @@ local function namedIcon(label, name)
 			iconCache[name] = res or false
 		end
 		if not res then
-			warn("[LumenMini] Icon not found: " .. name)
 			-- icon packs unreachable: draw a built-in glyph in the chip instead of leaving it empty
 			local glyphs = {
 				home = "⌂", settings = "⚙", info = "i", user = "☺", users = "☺", eye = "◉",
@@ -701,6 +700,31 @@ function Mini:CreateWindow(cfg)
 	local hidden, minimized, userScale = true, false, 0.9
 	local toggleKey = cfg.ToggleKey or Enum.KeyCode.RightShift
 
+	-- sounds (tab click + notification). cfg.Sounds=false to mute, cfg.ClickSound / cfg.NotifySound / cfg.SoundVolume to customise
+	local soundsOn = cfg.Sounds ~= false
+	local function sfx(kind)
+		if not soundsOn then
+			return
+		end
+		local id = kind == "notify" and (cfg.NotifySound or "rbxasset://sounds/switch.wav")
+			or (cfg.ClickSound or "rbxasset://sounds/button.wav")
+		if type(id) == "number" then
+			id = "rbxassetid://" .. id
+		end
+		task.spawn(function()
+			pcall(function()
+				local snd = Instance.new("Sound")
+				snd.SoundId = id
+				snd.Volume = cfg.SoundVolume or 0.6
+				snd.Parent = game:GetService("SoundService")
+				snd:Play()
+				task.delay(3, function()
+					snd:Destroy()
+				end)
+			end)
+		end)
+	end
+
 	local Main = New("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.new(0.5, 0, 0.5, 0),
@@ -942,6 +966,7 @@ function Mini:CreateWindow(cfg)
 			n = { Content = tostring(n) }
 		end
 		local col = ({ Success = T.Green, Warning = T.Gold, Error = T.Red })[n.Type] or T.Accent
+		sfx("notify")
 		local content = n.Content or ""
 		local ok, size = pcall(function()
 			return TextService:GetTextSize(content, 10, Enum.Font.Gotham, Vector2.new(TOAST_W - 58, 600))
@@ -1209,7 +1234,7 @@ function Mini:CreateWindow(cfg)
 			})
 		end
 
-		function host:CreateProfile(c)
+		local function profileImpl(c)
 			c = c or {}
 			local pl = Players.LocalPlayer
 			local f = card(76)
@@ -1292,6 +1317,15 @@ function Mini:CreateWindow(cfg)
 			end
 			chip("ID " .. tostring(pl.UserId))
 			return base(f, {})
+		end
+
+		function host:CreateProfile(c)
+			local ok, res = pcall(profileImpl, c)
+			if ok then
+				return res
+			end
+			warn("[LumenMini] CreateProfile failed: " .. tostring(res))
+			return host:CreateLabel("Player: " .. tostring(Players.LocalPlayer and Players.LocalPlayer.Name))
 		end
 
 		function host:CreateButton(c)
@@ -1801,6 +1835,7 @@ function Mini:CreateWindow(cfg)
 		closeOpenDropdown()
 		local old = W.ActiveTab
 		if old then
+			sfx("tab")
 			old.Page.Visible = false
 			Tween(old.Button, { BackgroundTransparency = 1 }, 0.15)
 			Tween(old.Label, { TextColor3 = T.Sub }, 0.15)
