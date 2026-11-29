@@ -172,6 +172,25 @@ end
 
 local function applyImage(label, src, thumb)
 	local url = tostring(src)
+	-- player avatar shortcuts: "headshot" | "avatar" | "bust" (local player) or "headshot:USERID"
+	-- also catches roblox thumbnail links (those return JSON, not an image, so they showed blank)
+	do
+		local low = url:lower()
+		local kind, uid = low:match("^(%a+):(%d+)$")
+		if not kind and (low == "headshot" or low == "avatar" or low == "bust") then
+			kind, uid = low, Players.LocalPlayer and Players.LocalPlayer.UserId
+		end
+		if not kind and low:find("roblox%.com") and (low:find("headshot") or low:find("avatar") or low:find("thumbnail")) then
+			uid = low:match("userids?=(%d+)") or low:match("/users/(%d+)")
+			kind = low:find("headshot") and "headshot" or (low:find("bust") and "bust" or "avatar")
+		end
+		local types = { headshot = "AvatarHeadShot", avatar = "Avatar", bust = "AvatarBust" }
+		if kind and types[kind] and uid then
+			thumb = thumb or 420
+			label.Image = string.format("rbxthumb://type=%s&id=%d&w=%d&h=%d", types[kind], tonumber(uid), thumb, thumb)
+			return
+		end
+	end
 	if type(src) == "number" or tonumber(url) then
 		local n = tonumber(url) or src
 		thumb = thumb or 420
