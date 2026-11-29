@@ -1212,35 +1212,85 @@ function Mini:CreateWindow(cfg)
 		function host:CreateProfile(c)
 			c = c or {}
 			local pl = Players.LocalPlayer
-			local f = card(60)
+			local f = card(76)
+			-- avatar (circle + accent ring + online dot)
 			local av = New("ImageLabel", {
-				Position = UDim2.fromOffset(8, 8),
-				Size = UDim2.fromOffset(44, 44),
+				Position = UDim2.fromOffset(10, 10),
+				Size = UDim2.fromOffset(56, 56),
 				BackgroundColor3 = T.Panel,
 				BorderSizePixel = 0,
 				ScaleType = Enum.ScaleType.Crop,
 				Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", pl.UserId),
 				Parent = f,
-			}, { Corner(22) })
-			local avs = New("UIStroke", { Thickness = 1.6, Parent = av })
+			}, { Corner(28) })
+			local avs = New("UIStroke", { Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = av })
 			acc(avs, "Color")
-			-- fallback if the headshot thumbnail is blocked
+			New("Frame", {
+				AnchorPoint = Vector2.new(1, 1),
+				Position = UDim2.new(1, 1, 1, 1),
+				Size = UDim2.fromOffset(14, 14),
+				BackgroundColor3 = T.Green,
+				BorderSizePixel = 0,
+				ZIndex = 3,
+				Parent = av,
+			}, { Corner(7), New("UIStroke", { Color = T.Card, Thickness = 2 }) })
+			-- if the thumbnail never loads, try the API, then show the first letter
 			task.spawn(function()
-				local ok, url = pcall(function()
-					return Players:GetUserThumbnailAsync(pl.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
-				end)
-				if ok and url and url ~= "" then
-					av.Image = url
+				task.wait(2)
+				if av.Parent and not av.IsLoaded then
+					local ok, url = pcall(function()
+						return Players:GetUserThumbnailAsync(pl.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+					end)
+					if ok and url and url ~= "" then
+						av.Image = url
+					end
+				end
+				task.wait(2)
+				if av.Parent and not av.IsLoaded then
+					av.Image = ""
+					New("TextLabel", {
+						BackgroundTransparency = 1,
+						Size = UDim2.fromScale(1, 1),
+						Font = Enum.Font.GothamBold,
+						TextSize = 24,
+						TextColor3 = T.Text,
+						Text = string.upper(string.sub(pl.Name, 1, 1)),
+						Parent = av,
+					})
 				end
 			end)
-			local dn = pl.DisplayName ~= pl.Name and pl.DisplayName or pl.Name
-			local n1 = Label(f, dn, 12, Enum.Font.GothamBold, T.Text, UDim2.fromOffset(62, 8), UDim2.new(1, -70, 0, 16))
+			local dn = c.Title or (pl.DisplayName ~= "" and pl.DisplayName or pl.Name)
+			local n1 = Label(f, dn, 13, Enum.Font.GothamBold, T.Text, UDim2.fromOffset(76, 10), UDim2.new(1, -84, 0, 18))
 			n1.TextTruncate = Enum.TextTruncate.AtEnd
-			local n2 = Label(f, "@" .. pl.Name, 10, Enum.Font.Gotham, T.Sub, UDim2.fromOffset(62, 24), UDim2.new(1, -70, 0, 14))
+			local n2 = Label(f, c.Subtitle or ("@" .. pl.Name), 10, Enum.Font.Gotham, T.Sub, UDim2.fromOffset(76, 28), UDim2.new(1, -84, 0, 14))
 			n2.TextTruncate = Enum.TextTruncate.AtEnd
-			local prem = pl.MembershipType == Enum.MembershipType.Premium and "  |  Premium" or ""
-			local n3 = Label(f, "ID " .. pl.UserId .. "  |  " .. pl.AccountAge .. " days" .. prem, 9, Enum.Font.Gotham, T.Sub, UDim2.fromOffset(62, 38), UDim2.new(1, -70, 0, 14))
-			n3.TextTruncate = Enum.TextTruncate.AtEnd
+			-- little stat chips
+			local chips = New("Frame", {
+				Position = UDim2.fromOffset(76, 46),
+				Size = UDim2.new(1, -84, 0, 18),
+				BackgroundTransparency = 1,
+				Parent = f,
+			}, { List(4, true) })
+			chips.UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+			local function chip(text, col)
+				New("TextLabel", {
+					Size = UDim2.fromOffset(0, 18),
+					AutomaticSize = Enum.AutomaticSize.X,
+					BackgroundColor3 = col or T.Panel,
+					BackgroundTransparency = 0.35,
+					BorderSizePixel = 0,
+					Font = Enum.Font.GothamMedium,
+					TextSize = 9,
+					TextColor3 = T.Text,
+					Text = text,
+					Parent = chips,
+				}, { Corner(9), Pad(7, 0, 7, 0) })
+			end
+			chip(tostring(pl.AccountAge) .. " days")
+			if pl.MembershipType == Enum.MembershipType.Premium then
+				chip("Premium", T.Gold)
+			end
+			chip("ID " .. tostring(pl.UserId))
 			return base(f, {})
 		end
 
