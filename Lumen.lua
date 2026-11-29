@@ -1190,6 +1190,41 @@ function Mini:CreateWindow(cfg)
 			})
 		end
 
+		function host:CreateProfile(c)
+			c = c or {}
+			local pl = Players.LocalPlayer
+			local f = card(60)
+			local av = New("ImageLabel", {
+				Position = UDim2.fromOffset(8, 8),
+				Size = UDim2.fromOffset(44, 44),
+				BackgroundColor3 = T.Panel,
+				BorderSizePixel = 0,
+				ScaleType = Enum.ScaleType.Crop,
+				Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", pl.UserId),
+				Parent = f,
+			}, { Corner(22) })
+			local avs = New("UIStroke", { Thickness = 1.6, Parent = av })
+			acc(avs, "Color")
+			-- fallback if the headshot thumbnail is blocked
+			task.spawn(function()
+				local ok, url = pcall(function()
+					return Players:GetUserThumbnailAsync(pl.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+				end)
+				if ok and url and url ~= "" then
+					av.Image = url
+				end
+			end)
+			local dn = pl.DisplayName ~= pl.Name and pl.DisplayName or pl.Name
+			local n1 = Label(f, dn, 12, Enum.Font.GothamBold, T.Text, UDim2.fromOffset(62, 8), UDim2.new(1, -70, 0, 16))
+			n1.TextTruncate = Enum.TextTruncate.AtEnd
+			local n2 = Label(f, "@" .. pl.Name, 10, Enum.Font.Gotham, T.Sub, UDim2.fromOffset(62, 24), UDim2.new(1, -70, 0, 14))
+			n2.TextTruncate = Enum.TextTruncate.AtEnd
+			local prem = pl.MembershipType == Enum.MembershipType.Premium and "  |  Premium" or ""
+			local n3 = Label(f, "ID " .. pl.UserId .. "  |  " .. pl.AccountAge .. " days" .. prem, 9, Enum.Font.Gotham, T.Sub, UDim2.fromOffset(62, 38), UDim2.new(1, -70, 0, 14))
+			n3.TextTruncate = Enum.TextTruncate.AtEnd
+			return base(f, {})
+		end
+
 		function host:CreateButton(c)
 			c = c or {}
 			local f = card(c.Description and 42 or 30)
@@ -1721,7 +1756,7 @@ function Mini:CreateWindow(cfg)
 			Tween(tab.Page, { Position = UDim2.new() }, 0.2, Enum.EasingStyle.Quint)
 		end
 		tab.Page.Visible = true
-		Tween(tab.Button, { BackgroundTransparency = 0.12 }, 0.15)
+		Tween(tab.Button, { BackgroundTransparency = 0.72 }, 0.15)
 		Tween(tab.Label, { TextColor3 = T.Text }, 0.15)
 		if tab.Icon then
 			Tween(tab.Icon, { ImageTransparency = 0 }, 0.15)
@@ -1798,14 +1833,14 @@ function Mini:CreateWindow(cfg)
 
 		-- accent underline for the active tab
 		local dot = New("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0),
-			Position = UDim2.new(0.5, 0, 1, -3),
-			Size = UDim2.fromOffset(14, 2),
-			BackgroundColor3 = T.Text,
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 1, 0.5, 0),
+			Size = UDim2.fromOffset(3, 24),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Parent = btn,
-		}, { Corner(1) })
+		}, { Corner(2) })
+		acc(dot, "BackgroundColor3")
 
 		local page = New("ScrollingFrame", {
 			Size = UDim2.fromScale(1, 1),
@@ -1823,7 +1858,7 @@ function Mini:CreateWindow(cfg)
 		attach(tab, page)
 		btn.MouseEnter:Connect(function()
 			if W.ActiveTab ~= tab then
-				Tween(btn, { BackgroundTransparency = 0.88 }, 0.12)
+				Tween(btn, { BackgroundTransparency = 0.94 }, 0.12)
 			end
 		end)
 		btn.MouseLeave:Connect(function()
