@@ -9,12 +9,14 @@ local MarketplaceService = game:GetService("MarketplaceService")
 local GuiService = game:GetService("GuiService")
 
 local Mini = {
-	Version = "1.3.2",
+	Version = "1.4.0",
 	Flags = {},
 	Options = {},
 	Windows = {},
 	DefaultImage = "rbxthumb://type=Asset&id=97098047308546&w=420&h=420",
 }
+
+print("[LumenMini] build " .. Mini.Version .. " loaded (profile + sounds + RGB border)")
 
 local rgb = Color3.fromRGB
 local T = {
@@ -172,6 +174,12 @@ end
 
 local function applyImage(label, src, thumb)
 	local url = tostring(src)
+	-- rbxthumb needs id=, not userId= (userId= loads nothing)
+	if url:lower():find("^rbxthumb://") then
+		url = url:gsub("[Uu]ser[Ii]d=", "id=")
+		label.Image = url
+		return
+	end
 	-- player avatar shortcuts: "headshot" | "avatar" | "bust" (local player) or "headshot:USERID"
 	-- also catches roblox thumbnail links (those return JSON, not an image, so they showed blank)
 	do
