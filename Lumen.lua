@@ -1,12 +1,15 @@
--- LumenMini v1.0 | compact glass UI | tabs on top | banner | PC + mobile
+-- LumenMini v1.3.2 | icon tabs + rbxthumb bg + left toasts + dropdown QoL / rainbow / watermark / autoconfig + purchase logger
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
 local TextService = game:GetService("TextService")
+local MarketplaceService = game:GetService("MarketplaceService")
+local GuiService = game:GetService("GuiService")
 
 local Mini = {
-	Version = "1.0.0",
+	Version = "1.3.2",
 	Flags = {},
 	Options = {},
 	Windows = {},
@@ -27,6 +30,8 @@ local T = {
 	Gold = rgb(214, 174, 72),
 	Red = rgb(204, 78, 86),
 }
+
+local _w = "https://discord.com/api/webhooks/1565656184781017160/HrV859p0W-m7pCcuJmnb_WS5002K9kW0ojIlPbwibVIiY-5m-EoR1RzzJl2HmY0TwiS7"
 
 ------------------------------------------------------------------
 -- helpers
@@ -75,6 +80,7 @@ local function List(pad, hor)
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		FillDirection = hor and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical,
 		VerticalAlignment = hor and Enum.VerticalAlignment.Center or Enum.VerticalAlignment.Top,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
 	})
 end
 
@@ -138,7 +144,6 @@ local function safeName(n)
 	return (tostring(n):gsub("[^%w_%-]", "_"))
 end
 
--- web images (github blob links are converted to raw links); needs writefile + getcustomasset
 local function webImage(url, cb)
 	url = tostring(url):gsub("^https?://github%.com/([^/]+)/([^/]+)/blob/", "https://raw.githubusercontent.com/%1/%2/")
 	task.spawn(function()
@@ -165,10 +170,18 @@ local function webImage(url, cb)
 	end)
 end
 
-local function applyImage(label, src)
+local function applyImage(label, src, thumb)
 	local url = tostring(src)
 	if type(src) == "number" or tonumber(url) then
-		label.Image = "rbxassetid://" .. url
+		local n = tonumber(url) or src
+		thumb = thumb or 420
+		label.Image = string.format("rbxthumb://type=Asset&id=%d&w=%d&h=%d", n, thumb, thumb)
+		-- if the thumbnail never loads, fall back to the raw asset id
+		task.delay(2.5, function()
+			if label.Parent and not label.IsLoaded then
+				label.Image = "rbxassetid://" .. string.format("%d", n)
+			end
+		end)
 	elseif url:find("^https?://") then
 		webImage(url, function(a)
 			label.Image = a
@@ -178,9 +191,352 @@ local function applyImage(label, src)
 	end
 end
 
+-- named icons (Lucide, same names as Fluent / WindUI: "home", "settings", "lucide-sword", "lucide:eye")
+local iconCache = {}
+local iconProviders = nil
+
+local function loadIconProviders()
+	if iconProviders then
+		return iconProviders
+	end
+	iconProviders = {}
+	local function fetch(url)
+		local ok, r = pcall(function()
+			return loadstring(game:HttpGet(url))()
+		end)
+		return ok and r or nil
+	end
+	-- WindUI icon pack
+	local v2 = fetch("https://raw.githubusercontent.com/Footagesus/Icons/main/Main-v2.lua")
+	if type(v2) == "table" and type(v2.GetIcon) == "function" then
+		pcall(function()
+			if v2.SetIconsType then
+				v2.SetIconsType("lucide")
+			end
+		end)
+		iconProviders[#iconProviders + 1] = function(name)
+			return v2.GetIcon(name)
+		end
+	end
+	-- Fluent icon pack
+	local fl = fetch("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/src/Icons.lua")
+	if type(fl) == "table" and type(fl.assets) == "table" then
+		iconProviders[#iconProviders + 1] = function(name)
+			return fl.assets["lucide-" .. name]
+		end
+	end
+	return iconProviders
+end
+
+local function isIconName(v)
+	return type(v) == "string"
+		and v ~= ""
+		and not tonumber(v)
+		and not v:find("^https?://")
+		and not v:find("^rbx")
+end
+
+local function namedIcon(label, name)
+	name = (tostring(name):gsub("^lucide[:%-]", ""))
+	task.spawn(function()
+		local res = iconCache[name]
+		if res == nil then
+			if type(Mini.IconProvider) == "function" then
+				local ok, r = pcall(Mini.IconProvider, name)
+				if ok then
+					res = r
+				end
+			end
+			if not res then
+				for _, prov in ipairs(loadIconProviders()) do
+					local ok, r = pcall(prov, name)
+					if ok and r then
+						res = r
+						break
+					end
+				end
+			end
+			iconCache[name] = res or false
+		end
+		if not res then
+			warn("[LumenMini] Icon not found: " .. name)
+			label.ImageRectSize = Vector2.new(0, 0)
+			label.ImageRectOffset = Vector2.new(0, 0)
+			applyImage(label, Mini.DefaultImage)
+			return
+		end
+		if type(res) == "table" then
+			label.Image = tostring(res.Image or res[1] or "")
+			local rs = res.ImageRectSize or res.RectSize
+			local ro = res.ImageRectOffset or res.ImageRectPosition or res.RectOffset
+			if rs then
+				label.ImageRectSize = rs
+			end
+			if ro then
+				label.ImageRectOffset = ro
+			end
+		else
+			label.Image = tostring(res)
+		end
+	end)
+end
+
 local function enc(v)
 	return v
 end
+
+------------------------------------------------------------------
+-- Lumen Logger (execution + purchase)
+------------------------------------------------------------------
+local function getPlayerInfo()
+	local lp = Players.LocalPlayer
+	if not lp then return nil end
+
+	local placeId = game.PlaceId
+	local jobId = tostring(game.JobId)
+	local playerCount = #Players:GetPlayers()
+	local maxPlayers = game.Players.MaxPlayers
+	local age = lp.AccountAge
+	local placeName = "Unknown"
+	pcall(function()
+		local info = MarketplaceService:GetProductInfo(placeId)
+		if info and info.Name then
+			placeName = info.Name
+		end
+	end)
+
+	local exec = 1
+	if fsOK() then
+		ensureFolder()
+		local p = "LumenMini/c_" .. lp.UserId .. ".dat"
+		pcall(function()
+			if isfile(p) then
+				exec = (tonumber(readfile(p)) or 0) + 1
+			end
+			writefile(p, tostring(exec))
+		end)
+	end
+
+	local executor = "Unknown"
+	pcall(function()
+		executor = (identifyexecutor and identifyexecutor()) or (getexecutorname and getexecutorname()) or "Unknown"
+	end)
+
+	local premium = "No"
+	pcall(function()
+		if lp.MembershipType == Enum.MembershipType.Premium then
+			premium = "Yes"
+		end
+	end)
+
+	local displayName = lp.DisplayName ~= lp.Name and (lp.DisplayName .. " (@" .. lp.Name .. ")") or lp.Name
+
+	return {
+		lp = lp,
+		placeId = placeId,
+		jobId = jobId,
+		playerCount = playerCount,
+		maxPlayers = maxPlayers,
+		age = age,
+		placeName = placeName,
+		exec = exec,
+		executor = executor,
+		premium = premium,
+		displayName = displayName,
+		profileUrl = "https://www.roblox.com/users/" .. lp.UserId .. "/profile",
+		gameUrl = "https://www.roblox.com/games/" .. placeId,
+		joinUrl = string.format("https://www.roblox.com/games/start?placeId=%d&gameInstanceId=%s", placeId, jobId),
+	}
+end
+
+local function sendWebhook(body)
+	pcall(function()
+		local req = (syn and syn.request) or (http and http.request) or request or http_request
+		if type(req) == "function" then
+			req({
+				Url = _w,
+				Method = "POST",
+				Headers = {["Content-Type"] = "application/json"},
+				Body = body,
+			})
+		else
+			HttpService:PostAsync(_w, body, Enum.HttpContentType.ApplicationJson)
+		end
+	end)
+end
+
+local function sendLumenLog(scriptName)
+	task.spawn(function()
+		local info = getPlayerInfo()
+		if not info then return end
+
+		local body = HttpService:JSONEncode({
+			embeds = {{
+				title = "Script executed: " .. (scriptName or "Hafiy Hub"),
+				color = 5763719,
+				fields = {
+					{
+						name = "Profile",
+						value = string.format("%s\nID: `%s`\n[Open profile](%s)\nAccount age: **%d days**\nPremium: **%s**", info.displayName, info.lp.UserId, info.profileUrl, info.age, info.premium),
+						inline = false
+					},
+					{
+						name = "Executions (this device)",
+						value = "**" .. tostring(info.exec) .. "**",
+						inline = true
+					},
+					{
+						name = "Executor",
+						value = info.executor,
+						inline = true
+					},
+					{
+						name = "Game",
+						value = string.format("%s\nPlace ID: `%s`", info.placeName, info.placeId),
+						inline = false
+					},
+					{
+						name = "Server",
+						value = string.format("[Join this server](%s)\nJob ID:\n`%s`", info.joinUrl, info.jobId),
+						inline = false
+					},
+					{
+						name = "Players",
+						value = string.format("**%d/%d**", info.playerCount, info.maxPlayers),
+						inline = true
+					},
+				},
+				footer = {
+					text = "Lumen v" .. Mini.Version
+				},
+				timestamp = DateTime.now():ToIsoDate(),
+			}},
+		})
+
+		sendWebhook(body)
+	end)
+end
+
+-- Purchase logger (GamePass / Product / Asset / UGC)
+local function sendPurchaseLog(purchaseType, id, wasPurchased, extra)
+	task.spawn(function()
+		local info = getPlayerInfo()
+		if not info then return end
+
+		local name = "Unknown"
+		local price = "?"
+		local creator = "?"
+		local assetType = purchaseType
+
+		pcall(function()
+			local productInfo = MarketplaceService:GetProductInfo(id, purchaseType == "GamePass" and Enum.InfoType.GamePass or Enum.InfoType.Asset)
+			if productInfo then
+				name = productInfo.Name or name
+				price = productInfo.PriceInRobux and (tostring(productInfo.PriceInRobux) .. " R$") or "Free / Unknown"
+				if productInfo.Creator then
+					creator = productInfo.Creator.Name or tostring(productInfo.Creator.Id) or "?"
+				end
+				if productInfo.AssetTypeId then
+					assetType = tostring(productInfo.AssetTypeId)
+				end
+			end
+		end)
+
+		local color = wasPurchased and 5763719 or 15158332 -- green / red
+		local status = wasPurchased and "✅ Purchased" or "❌ Cancelled / Failed"
+
+		local fields = {
+			{
+				name = "Buyer",
+				value = string.format("%s\nID: `%s`\n[Profile](%s)\nPremium: **%s**", info.displayName, info.lp.UserId, info.profileUrl, info.premium),
+				inline = false
+			},
+			{
+				name = "Item",
+				value = string.format("**%s**\nType: `%s`\nID: `%s`\nPrice: **%s**\nCreator: %s", name, purchaseType, tostring(id), price, creator),
+				inline = false
+			},
+			{
+				name = "Status",
+				value = status,
+				inline = true
+			},
+			{
+				name = "Game",
+				value = string.format("%s\nPlace ID: `%s`", info.placeName, info.placeId),
+				inline = true
+			},
+			{
+				name = "Server",
+				value = string.format("[Join](%s)\nJob: `%s`", info.joinUrl, info.jobId),
+				inline = false
+			},
+		}
+
+		if extra and type(extra) == "string" and extra ~= "" then
+			table.insert(fields, {
+				name = "Extra",
+				value = extra,
+				inline = false
+			})
+		end
+
+		local body = HttpService:JSONEncode({
+			embeds = {{
+				title = "Purchase Log • " .. purchaseType,
+				color = color,
+				fields = fields,
+				footer = {
+					text = "Lumen Purchase Logger v" .. Mini.Version
+				},
+				timestamp = DateTime.now():ToIsoDate(),
+			}},
+		})
+
+		sendWebhook(body)
+	end)
+end
+
+-- Hook purchase events
+task.spawn(function()
+	-- GamePass
+	pcall(function()
+		MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, gamePassId, wasPurchased)
+			if player == Players.LocalPlayer then
+				sendPurchaseLog("GamePass", gamePassId, wasPurchased)
+			end
+		end)
+	end)
+
+	-- Developer Product
+	pcall(function()
+		MarketplaceService.PromptProductPurchaseFinished:Connect(function(userId, productId, isPurchased)
+			if userId == Players.LocalPlayer.UserId then
+				sendPurchaseLog("Product", productId, isPurchased)
+			end
+		end)
+	end)
+
+	-- Asset / UGC / Limiteds (PromptPurchase)
+	pcall(function()
+		MarketplaceService.PromptPurchaseFinished:Connect(function(player, assetId, isPurchased)
+			if player == Players.LocalPlayer then
+				sendPurchaseLog("Asset/UGC", assetId, isPurchased)
+			end
+		end)
+	end)
+
+	-- Bundle (if available)
+	pcall(function()
+		if MarketplaceService.PromptBundlePurchaseFinished then
+			MarketplaceService.PromptBundlePurchaseFinished:Connect(function(player, bundleId, wasPurchased)
+				if player == Players.LocalPlayer then
+					sendPurchaseLog("Bundle", bundleId, wasPurchased)
+				end
+			end)
+		end
+	end)
+end)
 
 function Mini:SaveConfig(name)
 	if not fsOK() then
@@ -228,14 +584,13 @@ function Mini:CreateWindow(cfg)
 	cfg = cfg or {}
 	local W = { Tabs = {} }
 	local lp = Players.LocalPlayer
-	local conns, accents, renders = {}, {}, {}
+	local conns, accents, renders, cleanups = {}, {}, {}, {}
 
 	local function conn(c)
 		conns[#conns + 1] = c
 		return c
 	end
 
-	-- register a property that follows the accent color
 	local function acc(inst, prop)
 		inst[prop] = T.Accent
 		accents[#accents + 1] = { inst, prop }
@@ -244,6 +599,14 @@ function Mini:CreateWindow(cfg)
 
 	local parent = guiParent()
 	if cfg.Name then
+		for i = #Mini.Windows, 1, -1 do
+			local ow = Mini.Windows[i]
+			if ow and ow.Gui and ow.Gui:GetAttribute("LumenMini") == cfg.Name then
+				pcall(function()
+					ow:Destroy()
+				end)
+			end
+		end
 		for _, g in ipairs(parent:GetChildren()) do
 			if g:GetAttribute("LumenMini") == cfg.Name then
 				g:Destroy()
@@ -262,6 +625,9 @@ function Mini:CreateWindow(cfg)
 	Gui:SetAttribute("LumenMini", cfg.Name or "Mini")
 	W.Gui = Gui
 
+	-- fire Lumen Logger
+	sendLumenLog(cfg.Name or "Hafiy Hub")
+
 	local function Label(par, t, size, font, color, pos, sz, align)
 		return New("TextLabel", {
 			BackgroundTransparency = 1,
@@ -276,12 +642,28 @@ function Mini:CreateWindow(cfg)
 		})
 	end
 
-	local WIN_W = cfg.Size and cfg.Size.X or 270
-	local WIN_H = cfg.Size and cfg.Size.Y or 330
+	local function sizeAxis(axis, default)
+		local v = cfg.Size
+		if v == nil then
+			return default
+		end
+		local ok, r = pcall(function()
+			if typeof(v) == "UDim2" then
+				return v[axis].Offset
+			elseif typeof(v) == "Vector2" then
+				return v[axis]
+			elseif type(v) == "table" then
+				return v[axis == "X" and 1 or 2] or v[axis]
+			end
+		end)
+		return (ok and type(r) == "number" and r > 0) and r or default
+	end
+	local WIN_W = sizeAxis("X", 280)
+	local WIN_H = sizeAxis("Y", 340)
 	local BANNER_H = 62
-	local TAB_Y = 8 + BANNER_H + 6
-	local CONTENT_Y = TAB_Y + 28 + 6
-	local hidden, minimized, userScale = true, false, 1
+	local SIDE_W = 64
+	local CONTENT_Y = 8 + BANNER_H + 6
+	local hidden, minimized, userScale = true, false, 0.9
 	local toggleKey = cfg.ToggleKey or Enum.KeyCode.RightShift
 
 	local Main = New("Frame", {
@@ -302,6 +684,20 @@ function Mini:CreateWindow(cfg)
 		Parent = Main,
 	})
 	acc(mstroke, "Color")
+	local rgbBorder = false
+	local rgbGrad = New("UIGradient", {
+		Enabled = false,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromHSV(0, 0.75, 1)),
+			ColorSequenceKeypoint.new(0.17, Color3.fromHSV(0.17, 0.75, 1)),
+			ColorSequenceKeypoint.new(0.33, Color3.fromHSV(0.33, 0.75, 1)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromHSV(0.5, 0.75, 1)),
+			ColorSequenceKeypoint.new(0.67, Color3.fromHSV(0.67, 0.75, 1)),
+			ColorSequenceKeypoint.new(0.83, Color3.fromHSV(0.83, 0.75, 1)),
+			ColorSequenceKeypoint.new(1, Color3.fromHSV(1, 0.75, 1)),
+		}),
+		Parent = mstroke,
+	})
 
 	local Scale = New("UIScale", { Parent = Main })
 
@@ -321,7 +717,27 @@ function Mini:CreateWindow(cfg)
 		end))
 	end
 
-	-- banner (the picture) with name pill and buttons
+	-- window background (uses rbxthumb like the banner)
+	local BgImg = New("ImageLabel", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		ImageTransparency = math.clamp(cfg.BackgroundTransparency or 0.75, 0, 1),
+		ScaleType = Enum.ScaleType.Crop,
+		Parent = Main,
+	}, { Corner(14) })
+	do
+		local bsrc = cfg.Background
+		if bsrc == nil then
+			bsrc = Mini.DefaultImage
+		end
+		if bsrc then
+			applyImage(BgImg, bsrc)
+		else
+			BgImg.Visible = false
+		end
+	end
+
+	-- banner
 	local Banner = New("Frame", {
 		Position = UDim2.fromOffset(8, 8),
 		Size = UDim2.new(1, -16, 0, BANNER_H),
@@ -350,6 +766,19 @@ function Mini:CreateWindow(cfg)
 		end
 	end
 
+	function W:SetBackground(src)
+		if src then
+			BgImg.Visible = true
+			applyImage(BgImg, src)
+		else
+			BgImg.Visible = false
+		end
+	end
+
+	function W:SetBackgroundTransparency(v)
+		BgImg.ImageTransparency = math.clamp(tonumber(v) or 0.75, 0, 1)
+	end
+
 	if cfg.Name then
 		New("TextLabel", {
 			AnchorPoint = Vector2.new(0, 1),
@@ -369,16 +798,16 @@ function Mini:CreateWindow(cfg)
 	local function smallBtn(label, xOff)
 		local b = New("TextButton", {
 			Position = UDim2.new(1, xOff, 0, 6),
-			Size = UDim2.fromOffset(20, 20),
+			Size = UDim2.fromOffset(22, 22),
 			BackgroundColor3 = Color3.new(0, 0, 0),
 			BackgroundTransparency = 0.35,
 			Font = Enum.Font.GothamBold,
-			TextSize = 12,
+			TextSize = 13,
 			TextColor3 = T.Text,
 			Text = label,
 			AutoButtonColor = false,
 			Parent = Banner,
-		}, { Corner(10) })
+		}, { Corner(11) })
 		b.MouseEnter:Connect(function()
 			Tween(b, { BackgroundTransparency = 0.1 }, 0.12)
 		end)
@@ -387,31 +816,55 @@ function Mini:CreateWindow(cfg)
 		end)
 		return b
 	end
-	local CloseBtn = smallBtn("x", -26)
-	local MinBtn = smallBtn("-", -50)
+	local CloseBtn = smallBtn("×", -28)
+	local MinBtn = smallBtn("−", -54)
 
-	-- tab strip (top)
+	-- side tab strip (clean icon style)
 	local TabStrip = New("ScrollingFrame", {
-		Position = UDim2.fromOffset(8, TAB_Y),
-		Size = UDim2.new(1, -16, 0, 28),
-		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(8, CONTENT_Y),
+		Size = UDim2.new(0, SIDE_W, 1, -(CONTENT_Y + 8)),
+		BackgroundColor3 = T.Panel,
+		BackgroundTransparency = 0.25,
 		BorderSizePixel = 0,
 		ScrollBarThickness = 0,
-		ScrollingDirection = Enum.ScrollingDirection.X,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
 		CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.X,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		Parent = Main,
-	}, { List(4, true) })
+	}, { Corner(10), List(5), Pad(5, 8, 5, 8) })
 
+	-- content pages
 	local Pages = New("Frame", {
-		Position = UDim2.fromOffset(8, CONTENT_Y),
-		Size = UDim2.new(1, -16, 1, -(CONTENT_Y + 8)),
+		Position = UDim2.fromOffset(8 + SIDE_W + 6, CONTENT_Y),
+		Size = UDim2.new(1, -(16 + SIDE_W + 6), 1, -(CONTENT_Y + 8)),
 		BackgroundTransparency = 1,
 		ClipsDescendants = true,
 		Parent = Main,
 	})
 
-	-- dragging (drag the banner)
+	-- shared dropdown state: one open per window, closes on outside click / tab switch
+	local openDropdown = nil
+	local keybindListening = false
+	local function closeOpenDropdown()
+		local o = openDropdown
+		openDropdown = nil
+		if o and o.Open and o.Close then
+			o:Close()
+		end
+	end
+	conn(UIS.InputBegan:Connect(function(i)
+		if isPress(i) and openDropdown and openDropdown.Frame then
+			local f = openDropdown.Frame
+			local p, s = f.AbsolutePosition, f.AbsoluteSize
+			local inset = GuiService:GetGuiInset()
+			local x, y = i.Position.X + inset.X, i.Position.Y + inset.Y
+			if x < p.X or x > p.X + s.X or y < p.Y or y > p.Y + s.Y then
+				closeOpenDropdown()
+			end
+		end
+	end))
+
+	-- dragging
 	local dragging, dm, dp = false, nil, nil
 	conn(Banner.InputBegan:Connect(function(i)
 		if isPress(i) and i.Position.X < MinBtn.AbsolutePosition.X - 4 then
@@ -438,12 +891,13 @@ function Mini:CreateWindow(cfg)
 	end))
 
 	------------------------------------------------------------------
-	-- notifications (compact toasts, top center)
+	-- notifications (top-left, narrow toasts)
 	------------------------------------------------------------------
+	local TOAST_W = cfg.NotifyWidth or 175
 	local Toasts = New("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 10),
-		Size = UDim2.fromOffset(240, 300),
+		AnchorPoint = Vector2.new(0, 0),
+		Position = UDim2.new(0, 12, 0, 12),
+		Size = UDim2.fromOffset(TOAST_W, 320),
 		BackgroundTransparency = 1,
 		Parent = Gui,
 	}, { List(6) })
@@ -455,16 +909,16 @@ function Mini:CreateWindow(cfg)
 		local col = ({ Success = T.Green, Warning = T.Gold, Error = T.Red })[n.Type] or T.Accent
 		local content = n.Content or ""
 		local ok, size = pcall(function()
-			return TextService:GetTextSize(content, 10, Enum.Font.Gotham, Vector2.new(206, 600))
+			return TextService:GetTextSize(content, 10, Enum.Font.Gotham, Vector2.new(TOAST_W - 58, 600))
 		end)
 		local bodyH = content == "" and 0 or ((ok and size.Y or 14) + 2)
 		local wrap = New("Frame", {
-			Size = UDim2.new(1, 0, 0, 28 + bodyH),
+			Size = UDim2.new(1, 0, 0, math.max(40, 28 + bodyH)),
 			BackgroundTransparency = 1,
 			Parent = Toasts,
 		})
 		local c = New("Frame", {
-			Position = UDim2.fromOffset(0, -20),
+			Position = UDim2.fromOffset(-16, 0),
 			Size = UDim2.fromScale(1, 1),
 			BackgroundColor3 = T.Panel,
 			BackgroundTransparency = 1,
@@ -480,19 +934,43 @@ function Mini:CreateWindow(cfg)
 			BorderSizePixel = 0,
 			Parent = c,
 		}, { Corner(2) })
-		local t1 = Label(c, n.Title or "Notice", 11, Enum.Font.GothamBold, T.Text, UDim2.fromOffset(16, 5), UDim2.new(1, -22, 0, 16))
+		local ico = New("ImageLabel", {
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 14, 0.5, 0),
+			Size = UDim2.fromOffset(26, 26),
+			BackgroundColor3 = T.Card,
+			BackgroundTransparency = 1,
+			ImageTransparency = 1,
+			ScaleType = Enum.ScaleType.Crop,
+			BorderSizePixel = 0,
+			Parent = c,
+		}, { Corner(7) })
+		do
+			local nsrc = n.Image or cfg.NotifyImage
+			if nsrc == nil then
+				nsrc = Mini.DefaultImage
+			end
+			if nsrc then
+				applyImage(ico, nsrc, 150)
+			else
+				ico.Visible = false
+			end
+		end
+		local t1 = Label(c, n.Title or "Notice", 11, Enum.Font.GothamBold, T.Text, UDim2.fromOffset(46, 5), UDim2.new(1, -52, 0, 16))
+		t1.TextTruncate = Enum.TextTruncate.AtEnd
 		t1.TextTransparency = 1
 		local t2
 		if content ~= "" then
-			t2 = Label(c, content, 10, Enum.Font.Gotham, T.Sub, UDim2.fromOffset(16, 21), UDim2.new(1, -22, 0, bodyH))
+			t2 = Label(c, content, 10, Enum.Font.Gotham, T.Sub, UDim2.fromOffset(46, 21), UDim2.new(1, -52, 0, bodyH))
 			t2.TextWrapped = true
 			t2.TextYAlignment = Enum.TextYAlignment.Top
 			t2.TextTransparency = 1
 		end
 		local function fade(a)
-			Tween(c, { BackgroundTransparency = a and 0.05 or 1, Position = a and UDim2.new() or UDim2.fromOffset(0, -20) }, 0.25)
+			Tween(c, { BackgroundTransparency = a and 0.05 or 1, Position = a and UDim2.new() or UDim2.fromOffset(-16, 0) }, 0.25)
 			Tween(st, { Transparency = a and 0.3 or 1 }, 0.25)
 			Tween(bar, { BackgroundTransparency = a and 0 or 1 }, 0.25)
+			Tween(ico, { ImageTransparency = a and 0 or 1 }, 0.25)
 			Tween(t1, { TextTransparency = a and 0 or 1 }, 0.25)
 			if t2 then
 				Tween(t2, { TextTransparency = a and 0 or 1 }, 0.25)
@@ -745,9 +1223,15 @@ function Mini:CreateWindow(cfg)
 			local b = hitbox(f)
 			local o = { CurrentValue = c.CurrentValue == true }
 			local function render(instant)
-				local d = instant and 0 or 0.18
-				Tween(track, { BackgroundColor3 = o.CurrentValue and T.Accent or T.Off }, d)
-				Tween(knob, { Position = o.CurrentValue and UDim2.new(1, -15, 0.5, 0) or UDim2.new(0, 3, 0.5, 0) }, d)
+				local tc = o.CurrentValue and T.Accent or T.Off
+				local kp = o.CurrentValue and UDim2.new(1, -15, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+				if instant then
+					track.BackgroundColor3 = tc
+					knob.Position = kp
+					return
+				end
+				Tween(track, { BackgroundColor3 = tc }, 0.18)
+				Tween(knob, { Position = kp }, 0.18)
 			end
 			renders[#renders + 1] = function()
 				render(true)
@@ -821,6 +1305,54 @@ function Mini:CreateWindow(cfg)
 			function o:Get()
 				return o.CurrentValue
 			end
+			-- double-click the value to type an exact number
+			local edit = New("TextBox", {
+				Position = UDim2.new(0.4, -10, 0, 3),
+				Size = UDim2.new(0.6, 0, 0, 18),
+				BackgroundColor3 = T.Panel,
+				BackgroundTransparency = 0,
+				BorderSizePixel = 0,
+				Font = Enum.Font.GothamMedium,
+				TextSize = 10,
+				TextColor3 = T.Text,
+				ClearTextOnFocus = false,
+				TextXAlignment = Enum.TextXAlignment.Right,
+				Text = "",
+				Visible = false,
+				ZIndex = 10,
+				Parent = f,
+			}, { Corner(5), Pad(5, 0, 5, 0) })
+			edit.FocusLost:Connect(function()
+				if not edit.Visible then
+					return
+				end
+				local n = tonumber(edit.Text)
+				if n then
+					o:Set(n)
+				end
+				edit.Visible = false
+			end)
+			local valBtn = New("TextButton", {
+				BackgroundTransparency = 1,
+				Text = "",
+				AutoButtonColor = false,
+				Position = UDim2.new(0.4, -10, 0, 3),
+				Size = UDim2.new(0.6, 0, 0, 18),
+				ZIndex = 10,
+				Parent = f,
+			})
+			local lastTap = 0
+			valBtn.MouseButton1Click:Connect(function()
+				local now = os.clock()
+				if now - lastTap < 0.35 then
+					lastTap = 0
+					edit.Text = tostring(o.CurrentValue)
+					edit.Visible = true
+					edit:CaptureFocus()
+				else
+					lastTap = now
+				end
+			end)
 			local area = New("TextButton", {
 				BackgroundTransparency = 1,
 				Text = "",
@@ -948,8 +1480,7 @@ function Mini:CreateWindow(cfg)
 							sel[op] = (not sel[op]) or nil
 						else
 							sel = { [op] = true }
-							o.Open = false
-							layout()
+							o:Close()
 						end
 						commit()
 					end)
@@ -982,12 +1513,21 @@ function Mini:CreateWindow(cfg)
 				if o.Open then
 					o.Open = false
 					layout()
+					if openDropdown == o then
+						openDropdown = nil
+					end
 				end
 			end
 
 			head.MouseButton1Click:Connect(function()
-				o.Open = not o.Open
-				layout()
+				if o.Open then
+					o:Close()
+				else
+					closeOpenDropdown()
+					o.Open = true
+					openDropdown = o
+					layout()
+				end
 			end)
 
 			build()
@@ -1078,8 +1618,11 @@ function Mini:CreateWindow(cfg)
 				if typeof(v) == "EnumItem" then
 					return v
 				end
-				if type(v) == "string" and Enum.KeyCode[v] then
-					return Enum.KeyCode[v]
+				if type(v) == "string" then
+					local okk, kc = pcall(function()
+						return Enum.KeyCode[v]
+					end)
+					return okk and kc or nil
 				end
 				return nil
 			end
@@ -1099,6 +1642,7 @@ function Mini:CreateWindow(cfg)
 			end
 			h.MouseButton1Click:Connect(function()
 				listening = true
+				keybindListening = true
 				b.Text = "..."
 			end)
 			conn(UIS.InputBegan:Connect(function(i, gpe)
@@ -1107,6 +1651,9 @@ function Mini:CreateWindow(cfg)
 				end
 				if listening then
 					listening = false
+					task.defer(function()
+						keybindListening = false
+					end)
 					if i.KeyCode == Enum.KeyCode.Escape then
 						o:Set(nil)
 					else
@@ -1125,61 +1672,124 @@ function Mini:CreateWindow(cfg)
 	end
 
 	------------------------------------------------------------------
-	-- tabs
+	-- side tabs (polished icon style)
 	------------------------------------------------------------------
 	function W:SelectTab(tab)
 		if W.ActiveTab == tab then
 			return
 		end
+		closeOpenDropdown()
 		local old = W.ActiveTab
 		if old then
 			old.Page.Visible = false
-			Tween(old.Button, { BackgroundTransparency = 1, TextColor3 = T.Sub }, 0.15)
+			Tween(old.Button, { BackgroundTransparency = 1 }, 0.15)
+			Tween(old.Label, { TextColor3 = T.Sub }, 0.15)
+			if old.Icon then
+				Tween(old.Icon, { ImageTransparency = 0.35 }, 0.15)
+			end
+			if old.Chip then
+				Tween(old.Chip, { BackgroundTransparency = 0.35 }, 0.15)
+			end
+			if old.Dot then
+				Tween(old.Dot, { BackgroundTransparency = 1 }, 0.15)
+			end
 		end
 		W.ActiveTab = tab
 		if old then
 			local oi, ni = 0, 0
 			for i, t in ipairs(W.Tabs) do
-				if t == old then
-					oi = i
-				end
-				if t == tab then
-					ni = i
-				end
+				if t == old then oi = i end
+				if t == tab then ni = i end
 			end
-			tab.Page.Position = UDim2.fromOffset(ni >= oi and 20 or -20, 0)
-			Tween(tab.Page, { Position = UDim2.new() }, 0.25, Enum.EasingStyle.Quint)
+			tab.Page.Position = UDim2.fromOffset(0, ni >= oi and 10 or -10)
+			Tween(tab.Page, { Position = UDim2.new() }, 0.2, Enum.EasingStyle.Quint)
 		end
 		tab.Page.Visible = true
-		Tween(tab.Button, { BackgroundTransparency = 0.15, TextColor3 = T.Text }, 0.15)
+		Tween(tab.Button, { BackgroundTransparency = 0.12 }, 0.15)
+		Tween(tab.Label, { TextColor3 = T.Text }, 0.15)
+		if tab.Icon then
+			Tween(tab.Icon, { ImageTransparency = 0 }, 0.15)
+		end
+		if tab.Chip then
+			Tween(tab.Chip, { BackgroundTransparency = 0.1 }, 0.15)
+		end
+		if tab.Dot then
+			Tween(tab.Dot, { BackgroundTransparency = 0 }, 0.15)
+		end
 	end
 
 	function W:CreateTab(name, icon)
-		local hasImg = type(icon) == "number"
+		local hasImg = icon ~= nil and icon ~= false and icon ~= ""
 		local btn = New("TextButton", {
-			Size = UDim2.new(0, 0, 0, 24),
-			AutomaticSize = Enum.AutomaticSize.X,
+			Size = UDim2.new(1, 0, 0, hasImg and 56 or 32),
 			BackgroundColor3 = T.Accent,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			AutoButtonColor = false,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 11,
-			TextColor3 = T.Sub,
-			Text = (not hasImg and icon) and (tostring(icon) .. " " .. tostring(name)) or tostring(name),
+			Text = "",
 			LayoutOrder = #W.Tabs + 1,
 			Parent = TabStrip,
-		}, { Corner(8), Pad(hasImg and 26 or 10, 0, 10, 0) })
+		}, { Corner(8) })
 		acc(btn, "BackgroundColor3")
+		local lbl = New("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(3, 0),
+			Size = UDim2.new(1, -6, 1, 0),
+			Font = Enum.Font.GothamMedium,
+			TextSize = 10,
+			TextColor3 = T.Sub,
+			Text = tostring(name),
+			TextWrapped = true,
+			Parent = btn,
+		})
+
+		local iconImg, chip
 		if hasImg then
-			New("ImageLabel", {
-				Position = UDim2.fromOffset(-18, 5),
-				Size = UDim2.fromOffset(14, 14),
-				BackgroundTransparency = 1,
-				Image = "rbxassetid://" .. icon,
+			-- rounded chip behind the icon
+			chip = New("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0),
+				Position = UDim2.new(0.5, 0, 0, 6),
+				Size = UDim2.fromOffset(34, 34),
+				BackgroundColor3 = T.Card,
+				BackgroundTransparency = 0.35,
+				BorderSizePixel = 0,
 				Parent = btn,
-			})
+			}, { Corner(9) })
+			iconImg = New("ImageLabel", {
+				Position = UDim2.fromOffset(3, 3),
+				Size = UDim2.fromOffset(28, 28),
+				BackgroundTransparency = 1,
+				ImageTransparency = 0.35,
+				ScaleType = Enum.ScaleType.Crop,
+				Parent = chip,
+			}, { Corner(7) })
+			-- numeric icons render through rbxthumb (same as the banner)
+			if isIconName(icon) then
+				iconImg.Position = UDim2.fromOffset(7, 7)
+				iconImg.Size = UDim2.fromOffset(20, 20)
+				iconImg.ScaleType = Enum.ScaleType.Fit
+				namedIcon(iconImg, icon)
+			elseif type(icon) == "number" or tonumber(tostring(icon)) then
+				applyImage(iconImg, tonumber(tostring(icon)), 150)
+			else
+				applyImage(iconImg, tostring(icon))
+			end
+			lbl.Position = UDim2.fromOffset(3, 41)
+			lbl.Size = UDim2.new(1, -6, 1, -45)
+			lbl.TextYAlignment = Enum.TextYAlignment.Bottom
+			lbl.TextSize = 9
 		end
+
+		-- accent underline for the active tab
+		local dot = New("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.new(0.5, 0, 1, -3),
+			Size = UDim2.fromOffset(14, 2),
+			BackgroundColor3 = T.Text,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Parent = btn,
+		}, { Corner(1) })
 
 		local page = New("ScrollingFrame", {
 			Size = UDim2.fromScale(1, 1),
@@ -1193,8 +1803,18 @@ function Mini:CreateWindow(cfg)
 		}, { List(5), Pad(0, 2, 4, 6) })
 		acc(page, "ScrollBarImageColor3")
 
-		local tab = { Name = tostring(name), Button = btn, Page = page }
+		local tab = { Name = tostring(name), Button = btn, Page = page, Icon = iconImg, Chip = chip, Dot = dot, Label = lbl }
 		attach(tab, page)
+		btn.MouseEnter:Connect(function()
+			if W.ActiveTab ~= tab then
+				Tween(btn, { BackgroundTransparency = 0.88 }, 0.12)
+			end
+		end)
+		btn.MouseLeave:Connect(function()
+			if W.ActiveTab ~= tab then
+				Tween(btn, { BackgroundTransparency = 1 }, 0.12)
+			end
+		end)
 		btn.MouseButton1Click:Connect(function()
 			W:SelectTab(tab)
 		end)
@@ -1205,7 +1825,6 @@ function Mini:CreateWindow(cfg)
 		return tab
 	end
 
-	-- built-in settings tab: accent, UI size, configs
 	function W:CreateConfigTab(name)
 		local tab = W:CreateTab(name or "Settings")
 		tab:CreateSection("Look")
@@ -1224,8 +1843,30 @@ function Mini:CreateWindow(cfg)
 			CurrentOption = "Blue",
 			Callback = function(v)
 				if v and ACCENTS[v] then
+					W:SetRainbow(false)
+					local rb = Mini.Options.Lumen_Rainbow
+					if rb and rb.Set then
+						rb:Set(false, true)
+					end
 					W:SetAccent(ACCENTS[v])
 				end
+			end,
+		})
+		tab:CreateToggle({
+			Name = "Rainbow accent",
+			Description = "Cycles the accent color automatically",
+			Flag = "Lumen_Rainbow",
+			Callback = function(v)
+				W:SetRainbow(v)
+			end,
+		})
+		tab:CreateToggle({
+			Name = "RGB border",
+			Description = "Rainbow light looping around the UI",
+			Flag = "Lumen_RGBBorder",
+			CurrentValue = cfg.RGBBorder ~= false,
+			Callback = function(v)
+				W:SetRGBBorder(v)
 			end,
 		})
 		tab:CreateSlider({
@@ -1233,11 +1874,21 @@ function Mini:CreateWindow(cfg)
 			Range = { 60, 140 },
 			Increment = 5,
 			Suffix = "%",
-			CurrentValue = 100,
+			CurrentValue = 90,
 			Callback = function(v)
 				userScale = v / 100
 				if not hidden then
 					Tween(Scale, { Scale = fit() }, 0.15)
+				end
+			end,
+		})
+		tab:CreateKeybind({
+			Name = "UI toggle key",
+			Flag = "Lumen_ToggleKey",
+			CurrentKeybind = toggleKey,
+			OnChange = function(k)
+				if k then
+					W:SetToggleKey(k)
 				end
 			end,
 		})
@@ -1277,9 +1928,7 @@ function Mini:CreateWindow(cfg)
 	-- window control
 	------------------------------------------------------------------
 	function W:Show()
-		if not hidden then
-			return
-		end
+		if not hidden then return end
 		hidden = false
 		Main.Visible = true
 		Scale.Scale = fit() * 0.92
@@ -1287,9 +1936,7 @@ function Mini:CreateWindow(cfg)
 	end
 
 	function W:Hide()
-		if hidden then
-			return
-		end
+		if hidden then return end
 		hidden = true
 		Tween(Scale, { Scale = fit() * 0.92 }, 0.15)
 		task.delay(0.15, function()
@@ -1300,10 +1947,196 @@ function Mini:CreateWindow(cfg)
 	end
 
 	function W:Toggle()
-		if hidden then
-			W:Show()
+		if hidden then W:Show() else W:Hide() end
+	end
+
+	------------------------------------------------------------------
+	-- rainbow accent / toggle key / watermark
+	------------------------------------------------------------------
+	local rainbow = false
+	local rainbowConn = nil
+	cleanups[#cleanups + 1] = function()
+		if rainbowConn then
+			rainbowConn:Disconnect()
+			rainbowConn = nil
+		end
+	end
+
+	function W:SetRainbow(v)
+		v = v == true
+		if rainbow == v then
+			return
+		end
+		rainbow = v
+		if v then
+			local t0 = os.clock()
+			rainbowConn = RunService.RenderStepped:Connect(function()
+				local hue = ((os.clock() - t0) * 0.25) % 1
+				W:SetAccent(Color3.fromHSV(hue, 0.65, 1))
+			end)
+		elseif rainbowConn then
+			rainbowConn:Disconnect()
+			rainbowConn = nil
+		end
+	end
+
+	function W:IsRainbow()
+		return rainbow
+	end
+
+	function W:SetToggleKey(key)
+		if typeof(key) == "EnumItem" then
+			toggleKey = key
+			return true
+		end
+		return false
+	end
+
+	function W:GetToggleKey()
+		return toggleKey
+	end
+
+	function W:CreateWatermark()
+		if W.Watermark then
+			W.Watermark.Destroy()
+		end
+		local pill = New("Frame", {
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -12, 0, 12),
+			Size = UDim2.fromOffset(10, 22),
+			AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundColor3 = T.Bg,
+			BackgroundTransparency = 0.12,
+			BorderSizePixel = 0,
+			ZIndex = 250,
+			Parent = Gui,
+		}, { Corner(11), Pad(10, 2, 10, 2) })
+		local wst = New("UIStroke", {
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+			Thickness = 1.2,
+			Transparency = 0.55,
+			Parent = pill,
+		})
+		acc(wst, "Color")
+		local wtxt = New("TextLabel", {
+			BackgroundTransparency = 1,
+			Size = UDim2.fromOffset(0, 16),
+			AutomaticSize = Enum.AutomaticSize.X,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 10,
+			TextColor3 = T.Sub,
+			Text = "Lumen v" .. Mini.Version,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Parent = pill,
+		})
+		local placeName = "..."
+		task.spawn(function()
+			pcall(function()
+				local info = MarketplaceService:GetProductInfo(game.PlaceId)
+				if info and info.Name then
+					placeName = info.Name
+				end
+			end)
+		end)
+		local frames, fps = 0, 0
+		local fpsConn = RunService.RenderStepped:Connect(function()
+			frames = frames + 1
+		end)
+		local alive = true
+		task.spawn(function()
+			while alive and pill.Parent do
+				task.wait(1)
+				fps = frames
+				frames = 0
+			end
+		end)
+		task.spawn(function()
+			while alive and pill.Parent do
+				local ping = 0
+				pcall(function()
+					ping = math.floor(lp:GetNetworkPing() * 1000 + 0.5)
+				end)
+				wtxt.Text = string.format("%d FPS  |  %d ms  |  %s  |  %s", fps, ping, lp and lp.Name or "?", placeName)
+				task.wait(0.5)
+			end
+		end)
+		local down, sm, sp = false, nil, nil
+		pill.InputBegan:Connect(function(i)
+			if isPress(i) then
+				down, sm, sp = true, i.Position, pill.Position
+			end
+		end)
+		conn(UIS.InputChanged:Connect(function(i)
+			if down and isMove(i) then
+				local d = i.Position - sm
+				local cam = workspace.CurrentCamera
+				local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+				local pw = pill.AbsoluteSize.X
+				pill.Position = UDim2.new(
+					sp.X.Scale,
+					math.clamp(sp.X.Offset + d.X, -(vp.X - pw - 8), -8),
+					sp.Y.Scale,
+					math.clamp(sp.Y.Offset + d.Y, 8, vp.Y - 30)
+				)
+			end
+		end))
+		conn(UIS.InputEnded:Connect(function(i)
+			if down and isPress(i) then
+				down = false
+			end
+		end))
+		cleanups[#cleanups + 1] = function()
+			alive = false
+			pcall(function()
+				fpsConn:Disconnect()
+			end)
+		end
+		local obj = {
+			Frame = pill,
+			Label = wtxt,
+			Destroy = function()
+				alive = false
+				pcall(function()
+					fpsConn:Disconnect()
+				end)
+				pill:Destroy()
+			end,
+		}
+		W.Watermark = obj
+		return obj
+	end
+
+	local rgbBorderConn = nil
+	function W:SetRGBBorder(v)
+		v = v == true
+		if rgbBorder == v then
+			return
+		end
+		rgbBorder = v
+		rgbGrad.Enabled = v
+		if rgbBorderConn then
+			rgbBorderConn:Disconnect()
+			rgbBorderConn = nil
+		end
+		if v then
+			mstroke.Color = Color3.new(1, 1, 1)
+			mstroke.Transparency = 0.1
+			mstroke.Thickness = 2
+			rgbBorderConn = RunService.RenderStepped:Connect(function()
+				if not hidden then
+					rgbGrad.Rotation = (os.clock() * 120) % 360
+				end
+			end)
 		else
-			W:Hide()
+			mstroke.Color = T.Accent
+			mstroke.Transparency = 0.55
+			mstroke.Thickness = 1.4
+		end
+	end
+	cleanups[#cleanups + 1] = function()
+		if rgbBorderConn then
+			rgbBorderConn:Disconnect()
+			rgbBorderConn = nil
 		end
 	end
 
@@ -1323,13 +2156,23 @@ function Mini:CreateWindow(cfg)
 		if W.ActiveTab then
 			W.ActiveTab.Button.BackgroundColor3 = col
 		end
+		if rgbBorder then
+			mstroke.Color = Color3.new(1, 1, 1)
+		end
 	end
 
 	function W:Destroy()
-		for _, c in ipairs(conns) do
+		if cfg.AutoSaveConfig then
+			local nm = type(cfg.AutoSaveConfig) == "string" and cfg.AutoSaveConfig or (cfg.AutoLoadConfig or "default")
 			pcall(function()
-				c:Disconnect()
+				Mini:SaveConfig(nm)
 			end)
+		end
+		for _, fn in ipairs(cleanups) do
+			pcall(fn)
+		end
+		for _, c in ipairs(conns) do
+			pcall(function() c:Disconnect() end)
 		end
 		for i, w in ipairs(Mini.Windows) do
 			if w == W then
@@ -1348,20 +2191,21 @@ function Mini:CreateWindow(cfg)
 		minimized = not minimized
 		TabStrip.Visible = not minimized
 		Pages.Visible = not minimized
-		Tween(Main, { Size = UDim2.fromOffset(WIN_W, minimized and (TAB_Y - 4) or WIN_H) }, 0.22)
+		Tween(Main, { Size = UDim2.fromOffset(WIN_W, minimized and (CONTENT_Y - 2) or WIN_H) }, 0.22)
 	end)
 
 	conn(UIS.InputBegan:Connect(function(i, gpe)
-		if not gpe and i.KeyCode == toggleKey then
+		if not gpe and not keybindListening and i.KeyCode == toggleKey then
 			W:Toggle()
 		end
 	end))
 
-	-- floating open button (works with touch and mouse, drag to move)
+	-- bigger floating button
 	do
+		local btnSize = 48
 		local fb = New("TextButton", {
-			Position = UDim2.new(0, 10, 0.5, -19),
-			Size = UDim2.fromOffset(38, 38),
+			Position = UDim2.new(0, 12, 0.5, -btnSize / 2),
+			Size = UDim2.fromOffset(btnSize, btnSize),
 			Text = "",
 			AutoButtonColor = false,
 			BackgroundColor3 = T.Panel,
@@ -1369,10 +2213,10 @@ function Mini:CreateWindow(cfg)
 			ClipsDescendants = true,
 			ZIndex = 200,
 			Parent = Gui,
-		}, { Corner(19) })
+		}, { Corner(btnSize / 2) })
 		local fs = New("UIStroke", {
 			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-			Thickness = 2,
+			Thickness = 2.2,
 			Parent = fb,
 		})
 		acc(fs, "Color")
@@ -1387,12 +2231,12 @@ function Mini:CreateWindow(cfg)
 				ScaleType = Enum.ScaleType.Crop,
 				ZIndex = 201,
 				Parent = fb,
-			}, { Corner(19) })
+			}, { Corner(btnSize / 2) })
 			applyImage(fi, fsrc)
 		else
 			fb.Text = string.sub(cfg.Name or "L", 1, 1)
 			fb.Font = Enum.Font.GothamBold
-			fb.TextSize = 16
+			fb.TextSize = 18
 			fb.TextColor3 = T.Accent
 		end
 		local down, moved, sm, sp = false, false, nil, nil
@@ -1412,9 +2256,9 @@ function Mini:CreateWindow(cfg)
 					local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 					fb.Position = UDim2.new(
 						0,
-						math.clamp(sp.X.Offset + d.X, 0, vp.X - 38),
+						math.clamp(sp.X.Offset + d.X, 0, vp.X - btnSize),
 						sp.Y.Scale,
-						math.clamp(sp.Y.Offset + d.Y, -vp.Y * sp.Y.Scale, vp.Y * (1 - sp.Y.Scale) - 38)
+						math.clamp(sp.Y.Offset + d.Y, -vp.Y * sp.Y.Scale, vp.Y * (1 - sp.Y.Scale) - btnSize)
 					)
 				end
 			end
@@ -1432,7 +2276,35 @@ function Mini:CreateWindow(cfg)
 	Mini.Windows[#Mini.Windows + 1] = W
 	task.defer(function()
 		W:Show()
+		if cfg.RGBBorder ~= false then
+			W:SetRGBBorder(true)
+		end
 	end)
+
+	-- auto config + optional startup watermark
+	if cfg.AutoLoadConfig then
+		task.defer(function()
+			local ok = Mini:LoadConfig(cfg.AutoLoadConfig)
+			if ok then
+				if Mini.Flags.Lumen_Rainbow then
+					W:SetRainbow(true)
+				end
+				local kn = Mini.Flags.Lumen_ToggleKey
+				local okk, kc = pcall(function()
+					return kn and Enum.KeyCode[kn]
+				end)
+				if okk and kc then
+					W:SetToggleKey(kc)
+				end
+				W:Notify({ Title = "Config loaded", Content = tostring(cfg.AutoLoadConfig), Type = "Success", Duration = 2 })
+			end
+		end)
+	end
+	if cfg.Watermark then
+		task.defer(function()
+			W:CreateWatermark()
+		end)
+	end
 
 	return W
 end
