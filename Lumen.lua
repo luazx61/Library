@@ -260,9 +260,25 @@ local function namedIcon(label, name)
 		end
 		if not res then
 			warn("[LumenMini] Icon not found: " .. name)
-			label.ImageRectSize = Vector2.new(0, 0)
-			label.ImageRectOffset = Vector2.new(0, 0)
-			applyImage(label, Mini.DefaultImage)
+			-- icon packs unreachable: draw a built-in glyph in the chip instead of leaving it empty
+			local glyphs = {
+				home = "⌂", settings = "⚙", info = "i", user = "☺", users = "☺", eye = "◉",
+				star = "★", activity = "≈", sword = "⚔", swords = "⚔", ["sliders-horizontal"] = "☰",
+				sliders = "☰", target = "◎", zap = "⚡", shield = "⛨", map = "◈", menu = "☰",
+			}
+			local glyph = glyphs[string.lower(name)] or string.upper(string.sub(name, 1, 1))
+			label.Visible = false
+			if label.Parent then
+				New("TextLabel", {
+					BackgroundTransparency = 1,
+					Size = UDim2.fromScale(1, 1),
+					Font = Enum.Font.GothamBold,
+					TextSize = 18,
+					TextColor3 = T.Text,
+					Text = glyph,
+					Parent = label.Parent,
+				})
+			end
 			return
 		end
 		if type(res) == "table" then
